@@ -80,6 +80,23 @@ def main(argv: list[str] | None = None) -> int:
     settings = AppSettings.from_toml(args.settings)
     configure_logging(settings.pipeline.log_dir, settings.pipeline.log_level)
 
+    logger.info(
+        "MSSQL target      : {}:{} | database='{}' | schema='{}' | user='{}'",
+        settings.mssql.host,
+        settings.mssql.port,
+        settings.mssql.database,
+        settings.mssql.db_schema,
+        settings.mssql.username,
+    )
+    logger.info(
+        "ClickHouse target : {}:{} | database='{}' | user='{}' | secure={}",
+        settings.clickhouse.host,
+        settings.clickhouse.port,
+        settings.clickhouse.database,
+        settings.clickhouse.username,
+        settings.clickhouse.secure,
+    )
+
     tables_path = args.tables_config or settings.pipeline.tables_config_path
     tables_cfg = load_tables_config(tables_path)
     checkpoints = CheckpointStore(settings.pipeline.checkpoint_path)

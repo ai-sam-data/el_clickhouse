@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import itertools
+import sys
+import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from dateutil.relativedelta import relativedelta
@@ -17,6 +21,36 @@ from el_clickhouse.config import (
     format_utc_iso,
 )
 from el_clickhouse.mssql import MssqlReader
+
+
+@contextmanager
+def loading_spinner(message: str) -> Iterator[None]:
+    """Display a lightweight terminal spinner with elapsed time while work runs."""
+    stop_event = threading.Event()
+    start_ts = time.monotonic()
+    is_tty = sys.stderr.isatty()
+    frames = itertools.cycle("|/-\\")
+
+    def _spin() -> None:
+        while not stop_event.wait(0.2):
+            elapsed = time.monotonic() - start_ts
+            frame = next(frames)
+            sys.stderr.write(f"\r[{frame}] {message} ({elapsed:5.1f}s)")
+            sys.stderr.flush()
+
+    worker: threading.Thread | None = None
+    if is_tty:
+        worker = threading.Thread(target=_spin, daemon=True)
+        worker.start()
+
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if worker is not None:
+            worker.join(timeout=1.0)
+            sys.stderr.write("\r" + " " * (len(message) + 20) + "\r")
+            sys.stderr.flush()
 
 
 def iter_monthly_windows(
@@ -107,8 +141,10 @@ class ELPipeline:
                 continue
 
             logger.info("Loading master table '{}' (where='{}')", table, group.where_clause)
-            arrow_tbl = self.mssql.read_master(table, where_clause=group.where_clause)
-            inserted = self.clickhouse.replace_master_arrow(table, arrow_tbl, strategy=strategy)
+            with loading_spinner(f"Reading MSSQL master '{table}'"):
+                arrow_tbl = self.mssql.read_master(table, where_clause=group.where_clause)
+            with loading_spinner(f"Writing ClickHouse master '{table}' ({arrow_tbl.num_rows} rows)"):
+                inserted = self.clickhouse.replace_master_arrow(table, arrow_tbl, strategy=strategy)
             logger.info("Replaced master table '{}': {} rows", table, inserted)
 
     def _run_date_group(
@@ -152,16 +188,24 @@ class ELPipeline:
                         )
                         continue
 
-                    arrow_tbl = self.mssql.read_date_window(
-                        table=table,
-                        date_column=group.date_column,
-                        window_start=sub_start,
-                        window_end=sub_end,
-                    )
-                    inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
+                    window_label = f"{table} [{format_utc_iso(sub_start)} -> {format_utc_iso(sub_end)})"
+                    with loading_spinner(f"Reading MSSQL {window_label}"):
+                        arrow_tbl = self.mssql.read_date_window(
+                            table=table,
+                            date_column=group.date_column,
+                            window_start=sub_start,
+                            window_end=sub_end,
+                        )
+                    with loading_spinner(f"Writing ClickHouse {window_label} ({arrow_tbl.num_rows} rows)"):
+                        self.clickhouse.ensure_table(
+                            table,
+                            arrow_tbl.schema,
+                            date_column=group.date_column,
+                        )
+                        inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
                     month_rows += inserted
                     self.checkpoints.set(table, sub_end)
-                    logger.debug(
+                    logger.info(
                         "Table '{}' sub-window [{} -> {}): {} rows",
                         table,
                         format_utc_iso(sub_start),
@@ -180,7 +224,8 @@ class ELPipeline:
 
                 if idx < len(months) - 1 and sleep_secs > 0 and not dry_run:
                     logger.info("Sleeping {}s between monthly windows for '{}'", sleep_secs, table)
-                    time.sleep(sleep_secs)
+                    with loading_spinner(f"Waiting {sleep_secs}s before next month for '{table}'"):
+                        time.sleep(sleep_secs)
 
     def _resolve_start_time(
         self,

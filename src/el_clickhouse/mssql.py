@@ -57,6 +57,14 @@ class MssqlReader:
             stop=stop_after_attempt(self.max_retries),
             wait=wait_exponential(multiplier=2, min=2, max=30),
             retry=retry_if_exception_type(Exception),
+            before_sleep=lambda rs: logger.warning(
+                "MSSQL query failed ({}) attempt {}/{}: {} — retrying in {:.1f}s",
+                context,
+                rs.attempt_number,
+                self.max_retries,
+                rs.outcome.exception() if rs.outcome else "unknown",
+                rs.next_action.sleep if rs.next_action else 0.0,
+            ),
         )
         def _run() -> pa.Table:
             logger.debug("Executing MSSQL query ({}): {}", context, query)

@@ -64,12 +64,13 @@ class MssqlSettings(BaseModel):
         user = quote_plus(self.username)
         pwd = quote_plus(self.password)
         db = quote_plus(self.database)
-        encrypt_val = "true" if self.encrypt else "false"
-        trust_val = "true" if self.trust_server_certificate else "false"
-        return (
-            f"mssql://{user}:{pwd}@{self.host}:{self.port}/{db}"
-            f"?encrypt={encrypt_val}&TrustServerCertificate={trust_val}"
-        )
+        params: list[str] = []
+        if not self.encrypt:
+            params.append("encrypt=false")
+        if self.trust_server_certificate:
+            params.append("trustServerCertificate=true")
+        query = f"?{'&'.join(params)}" if params else ""
+        return f"mssql://{user}:{pwd}@{self.host}:{self.port}/{db}{query}"
 
 
 class ClickHouseSettings(BaseModel):

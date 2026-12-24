@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-el-clickhouse = "el_clickhouse:main"
+el_clickhouse = "el_clickhouse:main"
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]

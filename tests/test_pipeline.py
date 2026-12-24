@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pyarrow as pa
+
 from el_clickhouse.checkpoints import CheckpointStore
+from el_clickhouse.clickhouse import arrow_type_to_clickhouse, build_create_table_sql
 from el_clickhouse.config import (
     AppSettings,
     DateTableGroup,
@@ -59,6 +62,7 @@ batch_rows = 100000
     settings = AppSettings.from_toml(toml_file)
     assert settings.mssql.host == "10.0.0.5"
     assert "p%40ss%2Fword" in settings.mssql.connection_uri()
+    assert "trustServerCertificate=true" in settings.mssql.connection_uri()
     assert settings.clickhouse.database == "analytics"
     assert settings.pipeline.window_days == 2
     assert settings.pipeline.batch_rows == 100_000
@@ -91,3 +95,26 @@ def test_monthly_and_sub_windows() -> None:
     assert len(subs) == 4
     assert subs[0][0] == months[0][0]
     assert subs[-1][1] == months[0][1]
+
+
+def test_build_create_table_sql_date_and_master() -> None:
+    schema = pa.schema(
+        [
+            pa.field("ID", pa.int64(), nullable=False),
+            pa.field("Amount", pa.decimal128(18, 2), nullable=True),
+            pa.field("UpdateDate", pa.timestamp("ms"), nullable=True),
+            pa.field("Note", pa.string(), nullable=True),
+        ]
+    )
+    assert arrow_type_to_clickhouse(pa.int64(), nullable=False) == "Int64"
+    assert arrow_type_to_clickhouse(pa.decimal128(18, 2), nullable=True) == "Nullable(Decimal(18, 2))"
+
+    date_ddl = build_create_table_sql("EmamiOneApp", "T_StockSingleKPI", schema, date_column="UpdateDate")
+    assert "CREATE TABLE IF NOT EXISTS `EmamiOneApp`.`T_StockSingleKPI`" in date_ddl
+    assert "PARTITION BY toYYYYMM(ifNull(`UpdateDate`" in date_ddl
+    assert "ORDER BY (`UpdateDate`)" in date_ddl
+    assert "SETTINGS allow_nullable_key = 1" in date_ddl
+
+    master_ddl = build_create_table_sql("EmamiOneApp", "Master_Store", schema)
+    assert "CREATE TABLE IF NOT EXISTS `EmamiOneApp`.`Master_Store`" in master_ddl
+    assert "ORDER BY tuple()" in master_ddl
