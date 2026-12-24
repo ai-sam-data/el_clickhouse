@@ -1,0 +1,38 @@
+# Copy this file to config/settings.toml and fill in your credentials.
+# Environment variables prefixed with EL_ (nested with __) override values here,
+# e.g. EL_MSSQL__PASSWORD="secret" or EL_CLICKHOUSE__PASSWORD="secret".
+
+[mssql]
+host = "127.0.0.1"
+port = 1433
+database = "your_mssql_db"
+schema = "dbo"
+username = "sa"
+password = "your_mssql_password"
+encrypt = true
+trust_server_certificate = true
+
+[clickhouse]
+host = "127.0.0.1"
+port = 8123
+database = "default"
+username = "default"
+password = ""
+secure = false
+compress = "lz4"
+connect_timeout = 30
+send_receive_timeout = 600
+
+[pipeline]
+tables_config_path = "config/tables.yml"
+checkpoint_path = "state/checkpoints.json"
+log_dir = "logs"
+log_level = "INFO"
+# Split each monthly window into N-day sub-windows to bound RAM at 150M+ rows
+window_days = 1
+# Slice Arrow tables into N-row batches for ClickHouse insert_arrow
+batch_rows = 250000
+# Atomic swap ("exchange_tables") or direct truncate ("truncate") for master tables
+master_replace_strategy = "exchange_tables"
+# Retry attempts for transient MSSQL / ClickHouse failures
+max_retries = 3

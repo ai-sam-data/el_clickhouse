@@ -1,0 +1,71 @@
+# false = use each table's saved checkpoint.
+# true = ignore checkpoints and reload date-based tables from full_load_from.
+full_load: True
+full_load_from: "2026-01-01T00:00:00Z" # YYYY-MM-DDTHH:MM:SSZ, UTC
+month_sleep_seconds: 5 # pause and reconnect MSSQL between monthly windows
+
+table_types:
+  - with_create_date_and_update_date
+  - with_visit_date
+  - master
+  - with_update_date
+
+with_visit_date:
+  date_column: "VisitDate"
+  initial_from: "2026-01-01T00:00:00Z"
+  tables:
+    - T_StoreCoverage
+    - Mapping_JourneyPlan
+
+master:
+  mode: replace
+  where_clause: "1=1"
+  tables:
+    - Master_Store
+    - AspNetUsers
+    - Master_StoreType
+    - Master_StoreCategory
+    - Master_StoreClass
+    - Master_Channel
+    - Master_Chain
+    - Master_Designation
+    - Right_Master
+    - Master_NonWorkingReason
+    - Master_City
+    - Master_State
+    - Master_Region
+    - Master_SalesTerritoryLayerOne
+    - Master_SalesTerritoryLayerTwo
+    - Master_SalesTerritoryLayerThree
+    - Master_SalesTerritoryLayerFour
+    - Master_Country
+    - Master_Distributor
+    - Master_ShareOfShelfDefinition
+    - Master_VisibilityDefinition
+    - Master_Menu
+    - Master_Visibility
+    - Master_VisibilityReason
+    - Master_VisibilityQuestion
+    - Master_Category
+    - Master_SubCategory
+    - Master_Brand
+    - Master_SubBrand
+    - Master_Display
+
+with_create_date_and_update_date:
+  date_column: "UpdateDate"
+  initial_from: "2026-01-01T00:00:00Z"
+  tables:
+    - T_StockSingleKPI
+    - T_ShareOfShelfChild
+    - T_ShareOfShelfHeader
+    - Mapping_StoreShareOfShelfTarget
+    - T_Visibility
+    - T_VisibilityImages
+    - T_AdditionalVisibility
+
+with_update_date:
+  date_column: "update_date"
+  initial_from: "2026-01-01T00:00:00Z"
+  tables:
+    - BI_SOS_OneApp
