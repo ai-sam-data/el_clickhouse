@@ -175,6 +175,12 @@ class ELPipeline:
                 format_utc_iso(now_utc),
             )
 
+            if full_load:
+                if dry_run:
+                    logger.info("[DRY-RUN] Would truncate existing table '{}' (full_load=true)", table)
+                else:
+                    self.clickhouse.truncate_if_exists(table)
+
             months = list(iter_monthly_windows(start_from, now_utc))
             for idx, (m_start, m_end) in enumerate(months):
                 month_rows = 0

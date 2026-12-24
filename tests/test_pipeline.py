@@ -118,3 +118,42 @@ def test_build_create_table_sql_date_and_master() -> None:
     master_ddl = build_create_table_sql("EmamiOneApp", "Master_Store", schema)
     assert "CREATE TABLE IF NOT EXISTS `EmamiOneApp`.`Master_Store`" in master_ddl
     assert "ORDER BY tuple()" in master_ddl
+
+
+def test_full_load_truncates_date_table_once(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    from el_clickhouse.pipeline import ELPipeline
+
+    toml_file = tmp_path / "settings.toml"
+    toml_file.write_text(
+        """
+[mssql]
+database = "SalesDB"
+username = "u"
+password = "p"
+
+[clickhouse]
+database = "EmamiOneApp"
+
+[pipeline]
+window_days = 31
+""",
+        encoding="utf-8",
+    )
+    settings = AppSettings.from_toml(toml_file)
+    tables_cfg = load_tables_config(Path("config/tables.yml"))
+    tables_cfg.full_load = True
+    tables_cfg.full_load_from = datetime(2026, 12, 20, 0, 0, 0, tzinfo=timezone.utc)
+    tables_cfg.month_sleep_seconds = 0
+
+    cp = CheckpointStore(tmp_path / "checkpoints.json")
+    mssql = MagicMock()
+    mssql.read_date_window.return_value = pa.table({"UpdateDate": []})
+    ch = MagicMock()
+    ch.insert_arrow.return_value = 0
+
+    pipeline = ELPipeline(settings, tables_cfg, cp, mssql, ch)
+    pipeline.run(only_type="with_visit_date", only_table="T_StoreCoverage", force_full_load=True)
+
+    ch.truncate_if_exists.assert_called_once_with("T_StoreCoverage")

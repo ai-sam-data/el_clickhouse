@@ -170,6 +170,18 @@ class ClickHouseWriter:
             client.command(ddl)
         self._known_tables.add(table)
 
+    def truncate_if_exists(self, table: str) -> bool:
+        """Truncate a ClickHouse table if it already exists. Returns True if truncated."""
+        client = self.connect()
+        fq_table = self._qualified(table)
+        exists = int(client.command(f"EXISTS TABLE {fq_table}")) == 1
+        if exists:
+            logger.info("Truncating existing ClickHouse table {} (full_load=true)", fq_table)
+            client.command(f"TRUNCATE TABLE {fq_table}")
+            self._known_tables.add(table)
+            return True
+        return False
+
     def insert_arrow(self, table: str, arrow_table: pa.Table) -> int:
         """Insert an Arrow table in bounded row slices and return total rows inserted."""
         total_rows = arrow_table.num_rows
