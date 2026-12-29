@@ -85,7 +85,6 @@ class MssqlSettings(BaseModel):
             f"PWD={self.password};"
             f"Encrypt={encrypt_val};"
             f"TrustServerCertificate={trust_val};"
-            f"Connection Timeout={self.connect_timeout};"
         )
 
 
