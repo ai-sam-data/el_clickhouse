@@ -24,18 +24,24 @@ High-throughput MSSQL-to-ClickHouse Extract-Load (`uv` + Python 3.12+) project d
 ## Usage
 
 ```bash
-# Run full pipeline configured in config/tables.yml
-uv run el-clickhouse
+# Run full pipeline (MSSQL -> Parquet backup -> ClickHouse)
+uv run el_clickhouse
+
+# Only extract MSSQL -> local Parquet backup (backups/parquet/)
+uv run el_clickhouse --extract-only
+
+# Reload ClickHouse directly from local Parquet backup (skips MSSQL)
+uv run el_clickhouse --load-only
 
 # Dry run (verify windows & tables without DB calls)
-uv run el-clickhouse --dry-run
+uv run el_clickhouse --dry-run
 
 # Run a single table_type or single table
-uv run el-clickhouse --type with_visit_date
-uv run el-clickhouse --table T_StoreCoverage
+uv run el_clickhouse --type with_visit_date
+uv run el_clickhouse --table T_StoreCoverage
 
 # Force full load from full_load_from
-uv run el-clickhouse --full-load
+uv run el_clickhouse --full-load
 ```
 
 ## Notes for 150M+ Row Tables

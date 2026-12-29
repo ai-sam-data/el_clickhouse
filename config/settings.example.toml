@@ -29,6 +29,8 @@ send_receive_timeout = 600
 [pipeline]
 tables_config_path = "config/tables.yml"
 checkpoint_path = "state/checkpoints.json"
+parquet_dir = "backups/parquet"
+parquet_compression = "zstd"
 log_dir = "logs"
 log_level = "INFO"
 # Split each monthly window into N-day sub-windows to bound RAM at 150M+ rows

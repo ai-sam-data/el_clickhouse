@@ -108,6 +108,8 @@ class ClickHouseSettings(BaseModel):
 class PipelineSettings(BaseModel):
     tables_config_path: Path = Path("config/tables.yml")
     checkpoint_path: Path = Path("state/checkpoints.json")
+    parquet_dir: Path = Path("backups/parquet")
+    parquet_compression: str = "zstd"
     log_dir: Path = Path("logs")
     log_level: str = "INFO"
     window_days: int = Field(default=1, ge=1)

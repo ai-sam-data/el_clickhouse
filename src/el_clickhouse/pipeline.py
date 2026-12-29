@@ -21,6 +21,7 @@ from el_clickhouse.config import (
     format_utc_iso,
 )
 from el_clickhouse.mssql import MssqlReader
+from el_clickhouse.parquet_store import ParquetBackupStore, window_tag
 
 
 @contextmanager
@@ -90,12 +91,17 @@ class ELPipeline:
         checkpoints: CheckpointStore,
         mssql: MssqlReader,
         clickhouse: ClickHouseWriter,
+        parquet_store: ParquetBackupStore | None = None,
     ) -> None:
         self.settings = settings
         self.tables_config = tables_config
         self.checkpoints = checkpoints
         self.mssql = mssql
         self.clickhouse = clickhouse
+        self.parquet_store = parquet_store or ParquetBackupStore(
+            base_dir=settings.pipeline.parquet_dir,
+            compression=settings.pipeline.parquet_compression,
+        )
 
     def run(
         self,
@@ -103,8 +109,13 @@ class ELPipeline:
         only_table: str | None = None,
         force_full_load: bool = False,
         dry_run: bool = False,
+        extract_only: bool = False,
+        load_only: bool = False,
     ) -> None:
         """Execute the configured table_types in order."""
+        if extract_only and load_only:
+            raise ValueError("Cannot use --extract-only and --load-only together")
+
         now_utc = datetime.now(timezone.utc)
         full_load = force_full_load or self.tables_config.full_load
 
@@ -116,7 +127,13 @@ class ELPipeline:
             logger.info("Processing table_type='{}' ({} tables)", type_name, len(group.tables))
 
             if isinstance(group, MasterTableGroup):
-                self._run_master_group(group, only_table=only_table, dry_run=dry_run)
+                self._run_master_group(
+                    group,
+                    only_table=only_table,
+                    dry_run=dry_run,
+                    extract_only=extract_only,
+                    load_only=load_only,
+                )
             elif isinstance(group, DateTableGroup):
                 self._run_date_group(
                     group,
@@ -124,6 +141,8 @@ class ELPipeline:
                     full_load=full_load,
                     only_table=only_table,
                     dry_run=dry_run,
+                    extract_only=extract_only,
+                    load_only=load_only,
                 )
 
     def _run_master_group(
@@ -131,6 +150,8 @@ class ELPipeline:
         group: MasterTableGroup,
         only_table: str | None,
         dry_run: bool,
+        extract_only: bool = False,
+        load_only: bool = False,
     ) -> None:
         strategy = self.settings.pipeline.master_replace_strategy
         batch_size = self.settings.pipeline.batch_rows
@@ -139,26 +160,66 @@ class ELPipeline:
                 continue
             if dry_run:
                 logger.info(
-                    "[DRY-RUN] Would replace master table '{}' (where='{}', strategy='{}')",
+                    "[DRY-RUN] Would replace master table '{}' (where='{}', strategy='{}', extract_only={}, load_only={})",
                     table,
                     group.where_clause,
                     strategy,
+                    extract_only,
+                    load_only,
                 )
                 continue
 
-            logger.info("Loading master table '{}' (where='{}')", table, group.where_clause)
             t0 = time.monotonic()
-            with loading_spinner(f"Streaming master '{table}' MSSQL -> ClickHouse"):
-                batches = self.mssql.iter_master(
-                    table,
-                    where_clause=group.where_clause,
-                    batch_size=batch_size,
-                )
-                inserted = self.clickhouse.replace_master_stream(
-                    table,
-                    batches,
-                    strategy=strategy,
-                )
+            tag = "master"
+            if load_only:
+                parts = self.parquet_store.list_table_parts(table, tag=tag)
+                if not parts:
+                    logger.warning("No Parquet backup found for master table '{}'; skipping", table)
+                    continue
+                with loading_spinner(f"Loading master '{table}' from {len(parts)} Parquet file(s)"):
+                    inserted = self.clickhouse.replace_master_stream(
+                        table,
+                        self.parquet_store.iter_tables(parts),
+                        strategy=strategy,
+                    )
+            else:
+                logger.info("Extracting master table '{}' -> Parquet (where='{}')", table, group.where_clause)
+                written_parts = []
+                total_rows = 0
+                total_pq_bytes = 0
+                with loading_spinner(f"Extracting master '{table}' MSSQL -> Parquet"):
+                    for part_num, arrow_tbl in enumerate(
+                        self.mssql.iter_master(
+                            table,
+                            where_clause=group.where_clause,
+                            batch_size=batch_size,
+                        ),
+                        start=1,
+                    ):
+                        part_path = self.parquet_store.write_part(table, tag, part_num, arrow_tbl)
+                        written_parts.append(part_path)
+                        total_rows += arrow_tbl.num_rows
+                        total_pq_bytes += part_path.stat().st_size
+
+                if extract_only:
+                    elapsed = max(time.monotonic() - t0, 0.001)
+                    logger.info(
+                        "Extracted master '{}' to {} Parquet part(s): {} rows | {:.2f} MB in {:.1f}s",
+                        table,
+                        len(written_parts),
+                        total_rows,
+                        total_pq_bytes / (1024 * 1024),
+                        elapsed,
+                    )
+                    continue
+
+                with loading_spinner(f"Loading master '{table}' Parquet -> ClickHouse"):
+                    inserted = self.clickhouse.replace_master_stream(
+                        table,
+                        self.parquet_store.iter_tables(written_parts),
+                        strategy=strategy,
+                    )
+
             elapsed = max(time.monotonic() - t0, 0.001)
             logger.info(
                 "Replaced master table '{}': {} rows in {:.1f}s ({:,.0f} rows/s)",
@@ -175,6 +236,8 @@ class ELPipeline:
         full_load: bool,
         only_table: str | None,
         dry_run: bool,
+        extract_only: bool = False,
+        load_only: bool = False,
     ) -> None:
         window_days = self.settings.pipeline.window_days
         sleep_secs = self.tables_config.month_sleep_seconds
@@ -183,22 +246,37 @@ class ELPipeline:
             if only_table and table != only_table:
                 continue
 
+            if load_only:
+                parts = self.parquet_store.list_table_parts(table)
+                if not parts:
+                    logger.warning("No Parquet backup files found for '{}' in {}", table, self.parquet_store.base_dir / table)
+                    continue
+                if dry_run:
+                    logger.info("[DRY-RUN] Would load {} Parquet file(s) into '{}'", len(parts), table)
+                    continue
+                if full_load:
+                    self.clickhouse.truncate_if_exists(table)
+                self._load_parquet_parts(table=table, date_column=group.date_column, parts=parts)
+                continue
+
             start_from = self._resolve_start_time(table, group.initial_from, full_load)
             if start_from >= now_utc:
                 logger.info("Table '{}' is already up to date ({})", table, format_utc_iso(start_from))
                 continue
 
             logger.info(
-                "Syncing '{}' on '{}' from {} to {}",
+                "Syncing '{}' on '{}' from {} to {} (parquet_dir='{}')",
                 table,
                 group.date_column,
                 format_utc_iso(start_from),
                 format_utc_iso(now_utc),
+                self.parquet_store.base_dir,
             )
 
             if full_load:
                 if dry_run:
-                    logger.info("[DRY-RUN] Would truncate existing table '{}' (full_load=true)", table)
+                    if not extract_only:
+                        logger.info("[DRY-RUN] Would truncate existing table '{}' (full_load=true)", table)
                     logger.info(
                         "[DRY-RUN] {} full_load window [{} -> {})",
                         table,
@@ -207,15 +285,18 @@ class ELPipeline:
                     )
                     continue
 
-                self.clickhouse.truncate_if_exists(table)
+                if not extract_only:
+                    self.clickhouse.truncate_if_exists(table)
                 total_rows = self._stream_window(
                     table=table,
                     date_column=group.date_column,
                     window_start=start_from,
                     window_end=now_utc,
                     log_batches=True,
+                    extract_only=extract_only,
                 )
-                self.checkpoints.set(table, now_utc)
+                if not extract_only:
+                    self.checkpoints.set(table, now_utc)
                 logger.info(
                     "Table '{}' full_load [{} -> {}) complete: {} rows",
                     table,
@@ -244,9 +325,11 @@ class ELPipeline:
                         window_start=sub_start,
                         window_end=sub_end,
                         log_batches=False,
+                        extract_only=extract_only,
                     )
                     month_rows += total_rows
-                    self.checkpoints.set(table, sub_end)
+                    if not extract_only:
+                        self.checkpoints.set(table, sub_end)
 
                 if not dry_run:
                     logger.info(
@@ -262,6 +345,34 @@ class ELPipeline:
                     with loading_spinner(f"Waiting {sleep_secs}s before next month for '{table}'"):
                         time.sleep(sleep_secs)
 
+    def _load_parquet_parts(
+        self,
+        table: str,
+        date_column: str,
+        parts: list,
+    ) -> int:
+        t0 = time.monotonic()
+        total_rows = 0
+        total_pq_bytes = 0
+        with loading_spinner(f"Loading '{table}' from {len(parts)} Parquet part(s)"):
+            for part_path in parts:
+                total_pq_bytes += part_path.stat().st_size
+                arrow_tbl = self.parquet_store.iter_tables([part_path])
+                for tbl in arrow_tbl:
+                    self.clickhouse.ensure_table(table, tbl.schema, date_column=date_column)
+                    total_rows += self.clickhouse.insert_arrow(table, tbl)
+        elapsed = max(time.monotonic() - t0, 0.001)
+        logger.info(
+            "Loaded '{}' from {} Parquet part(s): {} rows | {:.2f} MB in {:.1f}s ({:,.0f} rows/s)",
+            table,
+            len(parts),
+            total_rows,
+            total_pq_bytes / (1024 * 1024),
+            elapsed,
+            total_rows / elapsed,
+        )
+        return total_rows
+
     def _stream_window(
         self,
         table: str,
@@ -269,12 +380,16 @@ class ELPipeline:
         window_start: datetime,
         window_end: datetime,
         log_batches: bool = False,
+        extract_only: bool = False,
     ) -> int:
         window_label = f"{table} [{format_utc_iso(window_start)} -> {format_utc_iso(window_end)})"
+        tag = window_tag(window_start, window_end)
         batch_size = self.settings.pipeline.batch_rows
         total_rows = 0
         total_bytes = 0
+        total_pq_bytes = 0
         read_s = 0.0
+        parquet_s = 0.0
         write_s = 0.0
         batch_num = 0
 
@@ -298,49 +413,67 @@ class ELPipeline:
 
                 batch_num += 1
                 total_bytes += arrow_tbl.nbytes
-                t_write = time.monotonic()
-                self.clickhouse.ensure_table(
-                    table,
-                    arrow_tbl.schema,
-                    date_column=date_column,
-                )
-                inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
-                batch_write_s = time.monotonic() - t_write
-                write_s += batch_write_s
+
+                t_pq = time.monotonic()
+                part_path = self.parquet_store.write_part(table, tag, batch_num, arrow_tbl)
+                batch_pq_s = time.monotonic() - t_pq
+                parquet_s += batch_pq_s
+                part_bytes = part_path.stat().st_size
+                total_pq_bytes += part_bytes
+
+                if extract_only:
+                    inserted = arrow_tbl.num_rows
+                    batch_write_s = 0.0
+                else:
+                    t_write = time.monotonic()
+                    self.clickhouse.ensure_table(
+                        table,
+                        arrow_tbl.schema,
+                        date_column=date_column,
+                    )
+                    inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
+                    batch_write_s = time.monotonic() - t_write
+                    write_s += batch_write_s
+
                 total_rows += inserted
 
                 if log_batches and inserted > 0:
-                    total_mb = total_bytes / (1024 * 1024)
+                    total_pq_mb = total_pq_bytes / (1024 * 1024)
                     logger.info(
-                        "Table '{}' batch #{}: +{} rows | total={} rows ({:.2f} MB) | "
-                        "read={:.1f}s ({:,.0f} rows/s) | write={:.1f}s",
+                        "Table '{}' batch #{}: +{} rows | total={} rows | parquet={:.2f} MB ({}) | "
+                        "read={:.1f}s ({:,.0f} rows/s) | pq={:.1f}s | write={:.1f}s",
                         table,
                         batch_num,
                         inserted,
                         total_rows,
-                        total_mb,
+                        total_pq_mb,
+                        part_path.name,
                         batch_read_s,
                         inserted / max(batch_read_s, 0.001),
+                        batch_pq_s,
                         batch_write_s,
                     )
 
         size_mb = total_bytes / (1024 * 1024)
+        pq_mb = total_pq_bytes / (1024 * 1024)
         read_rate = total_rows / max(read_s, 0.001)
         read_mb_s = size_mb / max(read_s, 0.001)
         write_rate = total_rows / max(write_s, 0.001)
         write_mb_s = size_mb / max(write_s, 0.001)
         logger.info(
-            "Table '{}' sub-window [{} -> {}): {} rows | {:.2f} MB | "
-            "read={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s) | "
+            "Table '{}' window [{} -> {}): {} rows | raw={:.2f} MB | parquet={:.2f} MB | "
+            "read={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s) | pq={:.1f}s | "
             "write={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s)",
             table,
             format_utc_iso(window_start),
             format_utc_iso(window_end),
             total_rows,
             size_mb,
+            pq_mb,
             read_s,
             read_rate,
             read_mb_s,
+            parquet_s,
             write_s,
             write_rate,
             write_mb_s,

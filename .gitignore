@@ -10,5 +10,6 @@ build/
 # Secrets & runtime state
 config/settings.toml
 state/
+backups/
 logs/
 *.log

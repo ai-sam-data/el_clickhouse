@@ -128,8 +128,9 @@ def test_full_load_truncates_date_table_once(tmp_path: Path) -> None:
     from el_clickhouse.pipeline import ELPipeline
 
     toml_file = tmp_path / "settings.toml"
+    parquet_dir = tmp_path / "backups" / "parquet"
     toml_file.write_text(
-        """
+        f"""
 [mssql]
 database = "SalesDB"
 username = "u"
@@ -140,6 +141,7 @@ database = "EmamiOneApp"
 
 [pipeline]
 window_days = 31
+parquet_dir = "{parquet_dir.as_posix()}"
 """,
         encoding="utf-8",
     )
@@ -151,9 +153,9 @@ window_days = 31
 
     cp = CheckpointStore(tmp_path / "checkpoints.json")
     mssql = MagicMock()
-    mssql.iter_date_window.return_value = iter([pa.table({"UpdateDate": []})])
+    mssql.iter_date_window.return_value = iter([pa.table({"VisitDate": [datetime(2026, 12, 21, tzinfo=timezone.utc)]})])
     ch = MagicMock()
-    ch.insert_arrow.return_value = 0
+    ch.insert_arrow.return_value = 1
 
     pipeline = ELPipeline(settings, tables_cfg, cp, mssql, ch)
     pipeline.run(only_type="with_visit_date", only_table="T_StoreCoverage", force_full_load=True)
@@ -161,3 +163,14 @@ window_days = 31
     ch.truncate_if_exists.assert_called_once_with("T_StoreCoverage")
     ch.ensure_table.assert_called_once()
     ch.insert_arrow.assert_called_once()
+    saved_parts = list((parquet_dir / "T_StoreCoverage").rglob("*.parquet"))
+    assert len(saved_parts) == 1
+
+    # Verify --load-only skips MSSQL and reloads from local Parquet backup
+    mssql_load_only = MagicMock()
+    ch_load_only = MagicMock()
+    ch_load_only.insert_arrow.return_value = 1
+    pipeline_load = ELPipeline(settings, tables_cfg, cp, mssql_load_only, ch_load_only)
+    pipeline_load.run(only_type="with_visit_date", only_table="T_StoreCoverage", load_only=True)
+    mssql_load_only.iter_date_window.assert_not_called()
+    ch_load_only.insert_arrow.assert_called_once()

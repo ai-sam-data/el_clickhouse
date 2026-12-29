@@ -70,6 +70,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Log planned windows and tables without querying MSSQL or writing to ClickHouse",
     )
+    parser.add_argument(
+        "--extract-only",
+        action="store_true",
+        help="Only extract from MSSQL to local Parquet backup files",
+    )
+    parser.add_argument(
+        "--load-only",
+        action="store_true",
+        help="Skip MSSQL and load existing local Parquet backup files into ClickHouse",
+    )
     return parser
 
 
@@ -122,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
             only_table=args.only_table,
             force_full_load=args.full_load,
             dry_run=args.dry_run,
+            extract_only=args.extract_only,
+            load_only=args.load_only,
         )
     finally:
         clickhouse.close()
