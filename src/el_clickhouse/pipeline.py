@@ -199,8 +199,31 @@ class ELPipeline:
             if full_load:
                 if dry_run:
                     logger.info("[DRY-RUN] Would truncate existing table '{}' (full_load=true)", table)
-                else:
-                    self.clickhouse.truncate_if_exists(table)
+                    logger.info(
+                        "[DRY-RUN] {} full_load window [{} -> {})",
+                        table,
+                        format_utc_iso(start_from),
+                        format_utc_iso(now_utc),
+                    )
+                    continue
+
+                self.clickhouse.truncate_if_exists(table)
+                total_rows = self._stream_window(
+                    table=table,
+                    date_column=group.date_column,
+                    window_start=start_from,
+                    window_end=now_utc,
+                    log_batches=True,
+                )
+                self.checkpoints.set(table, now_utc)
+                logger.info(
+                    "Table '{}' full_load [{} -> {}) complete: {} rows",
+                    table,
+                    format_utc_iso(start_from),
+                    format_utc_iso(now_utc),
+                    total_rows,
+                )
+                continue
 
             months = list(iter_monthly_windows(start_from, now_utc))
             for idx, (m_start, m_end) in enumerate(months):
@@ -215,64 +238,15 @@ class ELPipeline:
                         )
                         continue
 
-                    window_label = f"{table} [{format_utc_iso(sub_start)} -> {format_utc_iso(sub_end)})"
-                    batch_size = self.settings.pipeline.batch_rows
-                    total_rows = 0
-                    total_bytes = 0
-                    read_s = 0.0
-                    write_s = 0.0
-
-                    with loading_spinner(f"Streaming {window_label}"):
-                        batch_iter = self.mssql.iter_date_window(
-                            table=table,
-                            date_column=group.date_column,
-                            window_start=sub_start,
-                            window_end=sub_end,
-                            batch_size=batch_size,
-                        )
-                        while True:
-                            t_read = time.monotonic()
-                            try:
-                                arrow_tbl = next(batch_iter)
-                            except StopIteration:
-                                read_s += time.monotonic() - t_read
-                                break
-                            read_s += time.monotonic() - t_read
-
-                            total_bytes += arrow_tbl.nbytes
-                            t_write = time.monotonic()
-                            self.clickhouse.ensure_table(
-                                table,
-                                arrow_tbl.schema,
-                                date_column=group.date_column,
-                            )
-                            inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
-                            write_s += time.monotonic() - t_write
-                            total_rows += inserted
-
+                    total_rows = self._stream_window(
+                        table=table,
+                        date_column=group.date_column,
+                        window_start=sub_start,
+                        window_end=sub_end,
+                        log_batches=False,
+                    )
                     month_rows += total_rows
                     self.checkpoints.set(table, sub_end)
-                    size_mb = total_bytes / (1024 * 1024)
-                    read_rate = total_rows / max(read_s, 0.001)
-                    read_mb_s = size_mb / max(read_s, 0.001)
-                    write_rate = total_rows / max(write_s, 0.001)
-                    write_mb_s = size_mb / max(write_s, 0.001)
-                    logger.info(
-                        "Table '{}' sub-window [{} -> {}): {} rows | {:.2f} MB | "
-                        "read={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s) | "
-                        "write={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s)",
-                        table,
-                        format_utc_iso(sub_start),
-                        format_utc_iso(sub_end),
-                        total_rows,
-                        size_mb,
-                        read_s,
-                        read_rate,
-                        read_mb_s,
-                        write_s,
-                        write_rate,
-                        write_mb_s,
-                    )
 
                 if not dry_run:
                     logger.info(
@@ -287,6 +261,91 @@ class ELPipeline:
                     logger.info("Sleeping {}s between monthly windows for '{}'", sleep_secs, table)
                     with loading_spinner(f"Waiting {sleep_secs}s before next month for '{table}'"):
                         time.sleep(sleep_secs)
+
+    def _stream_window(
+        self,
+        table: str,
+        date_column: str,
+        window_start: datetime,
+        window_end: datetime,
+        log_batches: bool = False,
+    ) -> int:
+        window_label = f"{table} [{format_utc_iso(window_start)} -> {format_utc_iso(window_end)})"
+        batch_size = self.settings.pipeline.batch_rows
+        total_rows = 0
+        total_bytes = 0
+        read_s = 0.0
+        write_s = 0.0
+        batch_num = 0
+
+        with loading_spinner(f"Streaming {window_label}"):
+            batch_iter = self.mssql.iter_date_window(
+                table=table,
+                date_column=date_column,
+                window_start=window_start,
+                window_end=window_end,
+                batch_size=batch_size,
+            )
+            while True:
+                t_read = time.monotonic()
+                try:
+                    arrow_tbl = next(batch_iter)
+                except StopIteration:
+                    read_s += time.monotonic() - t_read
+                    break
+                batch_read_s = time.monotonic() - t_read
+                read_s += batch_read_s
+
+                batch_num += 1
+                total_bytes += arrow_tbl.nbytes
+                t_write = time.monotonic()
+                self.clickhouse.ensure_table(
+                    table,
+                    arrow_tbl.schema,
+                    date_column=date_column,
+                )
+                inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
+                batch_write_s = time.monotonic() - t_write
+                write_s += batch_write_s
+                total_rows += inserted
+
+                if log_batches and inserted > 0:
+                    total_mb = total_bytes / (1024 * 1024)
+                    logger.info(
+                        "Table '{}' batch #{}: +{} rows | total={} rows ({:.2f} MB) | "
+                        "read={:.1f}s ({:,.0f} rows/s) | write={:.1f}s",
+                        table,
+                        batch_num,
+                        inserted,
+                        total_rows,
+                        total_mb,
+                        batch_read_s,
+                        inserted / max(batch_read_s, 0.001),
+                        batch_write_s,
+                    )
+
+        size_mb = total_bytes / (1024 * 1024)
+        read_rate = total_rows / max(read_s, 0.001)
+        read_mb_s = size_mb / max(read_s, 0.001)
+        write_rate = total_rows / max(write_s, 0.001)
+        write_mb_s = size_mb / max(write_s, 0.001)
+        logger.info(
+            "Table '{}' sub-window [{} -> {}): {} rows | {:.2f} MB | "
+            "read={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s) | "
+            "write={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s)",
+            table,
+            format_utc_iso(window_start),
+            format_utc_iso(window_end),
+            total_rows,
+            size_mb,
+            read_s,
+            read_rate,
+            read_mb_s,
+            write_s,
+            write_rate,
+            write_mb_s,
+        )
+        return total_rows
 
     def _resolve_start_time(
         self,
