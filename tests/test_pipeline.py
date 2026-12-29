@@ -63,6 +63,8 @@ batch_rows = 100000
     assert settings.mssql.host == "10.0.0.5"
     assert "p%40ss%2Fword" in settings.mssql.connection_uri()
     assert "trustServerCertificate=true" in settings.mssql.connection_uri()
+    assert "Server=10.0.0.5,1433;" in settings.mssql.odbc_connection_string()
+    assert "TrustServerCertificate=yes;" in settings.mssql.odbc_connection_string()
     assert settings.clickhouse.database == "analytics"
     assert settings.pipeline.window_days == 2
     assert settings.pipeline.batch_rows == 100_000
@@ -149,7 +151,7 @@ window_days = 31
 
     cp = CheckpointStore(tmp_path / "checkpoints.json")
     mssql = MagicMock()
-    mssql.read_date_window.return_value = pa.table({"UpdateDate": []})
+    mssql.iter_date_window.return_value = iter([pa.table({"UpdateDate": []})])
     ch = MagicMock()
     ch.insert_arrow.return_value = 0
 
@@ -157,3 +159,5 @@ window_days = 31
     pipeline.run(only_type="with_visit_date", only_table="T_StoreCoverage", force_full_load=True)
 
     ch.truncate_if_exists.assert_called_once_with("T_StoreCoverage")
+    ch.ensure_table.assert_called_once()
+    ch.insert_arrow.assert_called_once()

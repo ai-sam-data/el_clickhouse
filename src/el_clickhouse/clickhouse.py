@@ -224,14 +224,38 @@ class ClickHouseWriter:
         strategy: str = "exchange_tables",
     ) -> int:
         """Replace a master table via atomic EXCHANGE TABLES swap or TRUNCATE + INSERT."""
+        return self.replace_master_stream(
+            table=table,
+            batches=iter([arrow_table]),
+            strategy=strategy,
+        )
+
+    def replace_master_stream(
+        self,
+        table: str,
+        batches: object,
+        strategy: str = "exchange_tables",
+    ) -> int:
+        """Stream Arrow batches into a master table via EXCHANGE TABLES or TRUNCATE + INSERT."""
         client = self.connect()
-        self.ensure_table(table, arrow_table.schema)
         fq_table = self._qualified(table)
+        batch_iter = iter(batches)  # type: ignore[arg-type]
+
+        try:
+            first_batch: pa.Table = next(batch_iter)
+        except StopIteration:
+            logger.warning("No schema/batches returned for master table '{}'; skipping replace", table)
+            return 0
+
+        self.ensure_table(table, first_batch.schema)
 
         if strategy == "truncate":
             logger.info("Truncating {} before master reload", fq_table)
             client.command(f"TRUNCATE TABLE {fq_table}")
-            return self.insert_arrow(table, arrow_table)
+            inserted = self.insert_arrow(table, first_batch)
+            for batch in batch_iter:
+                inserted += self.insert_arrow(table, batch)
+            return inserted
 
         staging_name = f"{table}__staging"
         fq_staging = self._qualified(staging_name)
@@ -239,7 +263,9 @@ class ClickHouseWriter:
         client.command(f"DROP TABLE IF EXISTS {fq_staging}")
         client.command(f"CREATE TABLE {fq_staging} AS {fq_table}")
         try:
-            inserted = self.insert_arrow(staging_name, arrow_table)
+            inserted = self.insert_arrow(staging_name, first_batch)
+            for batch in batch_iter:
+                inserted += self.insert_arrow(staging_name, batch)
             client.command(f"EXCHANGE TABLES {fq_table} AND {fq_staging}")
             return inserted
         finally:

@@ -1,6 +1,6 @@
 # el_clickhouse
 
-High-throughput MSSQL-to-ClickHouse Extract-Load (`uv` + Python 3.12+) project designed for **Ubuntu Server** and **150M+ row tables** using Apache Arrow (`connectorx` -> `pyarrow` -> `clickhouse-connect`).
+High-throughput MSSQL-to-ClickHouse Extract-Load (`uv` + Python 3.12+) project designed for **Ubuntu Server** and **150M+ row tables** using streaming Apache Arrow (`mssql-python` `arrow_reader` -> `pyarrow` -> `clickhouse-connect`).
 
 ## Setup (Ubuntu Server)
 

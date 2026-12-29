@@ -133,19 +133,40 @@ class ELPipeline:
         dry_run: bool,
     ) -> None:
         strategy = self.settings.pipeline.master_replace_strategy
+        batch_size = self.settings.pipeline.batch_rows
         for table in group.tables:
             if only_table and table != only_table:
                 continue
             if dry_run:
-                logger.info("[DRY-RUN] Would replace master table '{}' (where='{}', strategy='{}')", table, group.where_clause, strategy)
+                logger.info(
+                    "[DRY-RUN] Would replace master table '{}' (where='{}', strategy='{}')",
+                    table,
+                    group.where_clause,
+                    strategy,
+                )
                 continue
 
             logger.info("Loading master table '{}' (where='{}')", table, group.where_clause)
-            with loading_spinner(f"Reading MSSQL master '{table}'"):
-                arrow_tbl = self.mssql.read_master(table, where_clause=group.where_clause)
-            with loading_spinner(f"Writing ClickHouse master '{table}' ({arrow_tbl.num_rows} rows)"):
-                inserted = self.clickhouse.replace_master_arrow(table, arrow_tbl, strategy=strategy)
-            logger.info("Replaced master table '{}': {} rows", table, inserted)
+            t0 = time.monotonic()
+            with loading_spinner(f"Streaming master '{table}' MSSQL -> ClickHouse"):
+                batches = self.mssql.iter_master(
+                    table,
+                    where_clause=group.where_clause,
+                    batch_size=batch_size,
+                )
+                inserted = self.clickhouse.replace_master_stream(
+                    table,
+                    batches,
+                    strategy=strategy,
+                )
+            elapsed = max(time.monotonic() - t0, 0.001)
+            logger.info(
+                "Replaced master table '{}': {} rows in {:.1f}s ({:,.0f} rows/s)",
+                table,
+                inserted,
+                elapsed,
+                inserted / elapsed,
+            )
 
     def _run_date_group(
         self,
@@ -195,28 +216,62 @@ class ELPipeline:
                         continue
 
                     window_label = f"{table} [{format_utc_iso(sub_start)} -> {format_utc_iso(sub_end)})"
-                    with loading_spinner(f"Reading MSSQL {window_label}"):
-                        arrow_tbl = self.mssql.read_date_window(
+                    batch_size = self.settings.pipeline.batch_rows
+                    total_rows = 0
+                    total_bytes = 0
+                    read_s = 0.0
+                    write_s = 0.0
+
+                    with loading_spinner(f"Streaming {window_label}"):
+                        batch_iter = self.mssql.iter_date_window(
                             table=table,
                             date_column=group.date_column,
                             window_start=sub_start,
                             window_end=sub_end,
+                            batch_size=batch_size,
                         )
-                    with loading_spinner(f"Writing ClickHouse {window_label} ({arrow_tbl.num_rows} rows)"):
-                        self.clickhouse.ensure_table(
-                            table,
-                            arrow_tbl.schema,
-                            date_column=group.date_column,
-                        )
-                        inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
-                    month_rows += inserted
+                        while True:
+                            t_read = time.monotonic()
+                            try:
+                                arrow_tbl = next(batch_iter)
+                            except StopIteration:
+                                read_s += time.monotonic() - t_read
+                                break
+                            read_s += time.monotonic() - t_read
+
+                            total_bytes += arrow_tbl.nbytes
+                            t_write = time.monotonic()
+                            self.clickhouse.ensure_table(
+                                table,
+                                arrow_tbl.schema,
+                                date_column=group.date_column,
+                            )
+                            inserted = self.clickhouse.insert_arrow(table, arrow_tbl)
+                            write_s += time.monotonic() - t_write
+                            total_rows += inserted
+
+                    month_rows += total_rows
                     self.checkpoints.set(table, sub_end)
+                    size_mb = total_bytes / (1024 * 1024)
+                    read_rate = total_rows / max(read_s, 0.001)
+                    read_mb_s = size_mb / max(read_s, 0.001)
+                    write_rate = total_rows / max(write_s, 0.001)
+                    write_mb_s = size_mb / max(write_s, 0.001)
                     logger.info(
-                        "Table '{}' sub-window [{} -> {}): {} rows",
+                        "Table '{}' sub-window [{} -> {}): {} rows | {:.2f} MB | "
+                        "read={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s) | "
+                        "write={:.1f}s ({:,.0f} rows/s, {:.2f} MB/s)",
                         table,
                         format_utc_iso(sub_start),
                         format_utc_iso(sub_end),
-                        inserted,
+                        total_rows,
+                        size_mb,
+                        read_s,
+                        read_rate,
+                        read_mb_s,
+                        write_s,
+                        write_rate,
+                        write_mb_s,
                     )
 
                 if not dry_run:

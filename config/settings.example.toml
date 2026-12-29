@@ -11,6 +11,9 @@ username = "sa"
 password = "your_mssql_password"
 encrypt = true
 trust_server_certificate = true
+connect_timeout = 30
+# Per-query timeout in seconds (0 = no timeout)
+query_timeout = 300
 
 [clickhouse]
 host = "127.0.0.1"

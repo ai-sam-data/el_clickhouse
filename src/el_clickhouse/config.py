@@ -51,6 +51,8 @@ class MssqlSettings(BaseModel):
     password: str
     encrypt: bool = True
     trust_server_certificate: bool = True
+    connect_timeout: int = Field(default=30, ge=1)
+    query_timeout: int = Field(default=300, ge=0)
 
     model_config = {"populate_by_name": True}
 
@@ -60,7 +62,7 @@ class MssqlSettings(BaseModel):
         return validate_identifier(v, "MSSQL schema")
 
     def connection_uri(self) -> str:
-        """Build a ConnectorX-compatible MSSQL connection URI."""
+        """Build a URI representation of the MSSQL connection."""
         user = quote_plus(self.username)
         pwd = quote_plus(self.password)
         db = quote_plus(self.database)
@@ -71,6 +73,20 @@ class MssqlSettings(BaseModel):
             params.append("trustServerCertificate=true")
         query = f"?{'&'.join(params)}" if params else ""
         return f"mssql://{user}:{pwd}@{self.host}:{self.port}/{db}{query}"
+
+    def odbc_connection_string(self) -> str:
+        """Build a connection string for mssql-python."""
+        encrypt_val = "yes" if self.encrypt else "no"
+        trust_val = "yes" if self.trust_server_certificate else "no"
+        return (
+            f"Server={self.host},{self.port};"
+            f"Database={self.database};"
+            f"UID={self.username};"
+            f"PWD={self.password};"
+            f"Encrypt={encrypt_val};"
+            f"TrustServerCertificate={trust_val};"
+            f"Connection Timeout={self.connect_timeout};"
+        )
 
 
 class ClickHouseSettings(BaseModel):
