@@ -1,6 +1,6 @@
 # false = use each table's saved checkpoint.
 # true = ignore checkpoints and reload date-based tables from full_load_from.
-full_load: True
+full_load: false
 full_load_from: "2026-01-01T00:00:00Z" # YYYY-MM-DDTHH:MM:SSZ, UTC
 month_sleep_seconds: 5 # pause and reconnect MSSQL between monthly windows
 
@@ -54,6 +54,7 @@ master:
 
 with_create_date_and_update_date:
   date_column: "UpdateDate"
+  fallback_date_column: "CreateDate"
   initial_from: "2026-01-01T00:00:00Z"
   tables:
     - T_StockSingleKPI

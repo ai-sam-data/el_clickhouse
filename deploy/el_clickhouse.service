@@ -1,0 +1,15 @@
+[Unit]
+Description=el_clickhouse incremental MSSQL to ClickHouse sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pgserver1
+WorkingDirectory=/home/pgserver1/Music/z/el_clickhouse
+ExecStart=/bin/bash /home/pgserver1/Music/z/el_clickhouse/deploy/run_incremental.sh
+TimeoutStopSec=120
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

@@ -83,17 +83,28 @@ def build_create_table_sql(
     if date_column and date_column in field_map:
         safe_date = validate_identifier(date_column, "ClickHouse date column")
         date_field = field_map[date_column]
+        id_field = next((f for name, f in field_map.items() if name.lower() == "id"), None)
+        if id_field is not None:
+            safe_id = validate_identifier(id_field.name, "ClickHouse id column")
+            order_cols = f"(`{safe_date}`, `{safe_id}`)"
+            has_nullable_key = date_field.nullable or id_field.nullable
+        else:
+            order_cols = f"(`{safe_date}`)"
+            has_nullable_key = date_field.nullable
+
         if date_field.nullable:
             part_expr = f"toYYYYMM(ifNull(`{safe_date}`, toDateTime64('1970-01-01 00:00:00', 3)))"
-            settings_sql = "\nSETTINGS allow_nullable_key = 1"
+            engine_sql = "ENGINE = ReplacingMergeTree()"
         else:
             part_expr = f"toYYYYMM(`{safe_date}`)"
-            settings_sql = ""
+            engine_sql = f"ENGINE = ReplacingMergeTree(`{safe_date}`)"
+
+        settings_sql = "\nSETTINGS allow_nullable_key = 1" if has_nullable_key else ""
         return (
             f"CREATE TABLE IF NOT EXISTS {fq_table} (\n{cols_sql}\n)\n"
-            f"ENGINE = MergeTree()\n"
+            f"{engine_sql}\n"
             f"PARTITION BY {part_expr}\n"
-            f"ORDER BY (`{safe_date}`)"
+            f"ORDER BY {order_cols}"
             f"{settings_sql}"
         )
 
@@ -181,6 +192,14 @@ class ClickHouseWriter:
             self._known_tables.add(table)
             return True
         return False
+
+    def count_table(self, table: str) -> int:
+        """Return total row count in a ClickHouse table (0 if it does not exist)."""
+        client = self.connect()
+        fq_table = self._qualified(table)
+        if int(client.command(f"EXISTS TABLE {fq_table}")) != 1:
+            return 0
+        return int(client.command(f"SELECT count() FROM {fq_table}"))
 
     def insert_arrow(self, table: str, arrow_table: pa.Table) -> int:
         """Insert an Arrow table in bounded row slices and return total rows inserted."""

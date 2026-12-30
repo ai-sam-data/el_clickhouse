@@ -1,0 +1,4 @@
+# Install with: crontab -e
+# Adjust path to your el_clickhouse directory on Ubuntu Server.
+# Runs incremental sync (full_load=false) every day at 02:00 AM.
+0 2 * * * /bin/bash /home/pgserver1/Music/z/el_clickhouse/deploy/run_incremental.sh >> /home/pgserver1/Music/z/el_clickhouse/logs/cron.log 2>&1

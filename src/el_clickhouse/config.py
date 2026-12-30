@@ -108,12 +108,16 @@ class ClickHouseSettings(BaseModel):
 class PipelineSettings(BaseModel):
     tables_config_path: Path = Path("config/tables.yml")
     checkpoint_path: Path = Path("state/checkpoints.json")
+    lock_path: Path = Path("state/el_clickhouse.lock")
     parquet_dir: Path = Path("backups/parquet")
     parquet_compression: str = "zstd"
     log_dir: Path = Path("logs")
     log_level: str = "INFO"
     window_days: int = Field(default=1, ge=1)
     batch_rows: int = Field(default=250_000, ge=1)
+    incremental_overlap_minutes: int = Field(default=10, ge=0)
+    validate_counts: bool = True
+    alert_webhook_url: str | None = None
     master_replace_strategy: Literal["exchange_tables", "truncate"] = "exchange_tables"
     max_retries: int = Field(default=3, ge=1)
 
@@ -157,6 +161,7 @@ class AppSettings(BaseSettings):
 
 class DateTableGroup(BaseModel):
     date_column: str
+    fallback_date_column: str | None = None
     initial_from: datetime
     tables: list[str]
 
@@ -164,6 +169,13 @@ class DateTableGroup(BaseModel):
     @classmethod
     def _check_date_col(cls, v: str) -> str:
         return validate_identifier(v, "date column")
+
+    @field_validator("fallback_date_column")
+    @classmethod
+    def _check_fallback_date_col(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_identifier(v, "fallback date column")
 
     @field_validator("initial_from", mode="before")
     @classmethod

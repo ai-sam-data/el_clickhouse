@@ -27,6 +27,14 @@ class MssqlReader:
     def _format_mssql_dt(dt: datetime) -> str:
         return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
+    @staticmethod
+    def _date_expr(date_column: str, fallback_date_column: str | None = None) -> str:
+        safe_col = validate_identifier(date_column, "MSSQL date column")
+        if fallback_date_column:
+            safe_fb = validate_identifier(fallback_date_column, "MSSQL fallback date column")
+            return f"COALESCE([{safe_col}], [{safe_fb}])"
+        return f"[{safe_col}]"
+
     def _connect(self) -> mssql_python.Connection:
         @retry(
             reraise=True,
@@ -56,15 +64,16 @@ class MssqlReader:
         window_start: datetime,
         window_end: datetime,
         batch_size: int = 250_000,
+        fallback_date_column: str | None = None,
     ) -> Iterator[pa.Table]:
         """Stream rows in [window_start, window_end) as bounded Arrow Table batches."""
-        safe_col = validate_identifier(date_column, "MSSQL date column")
+        expr = self._date_expr(date_column, fallback_date_column)
         fq_table = self._qualified_table(table)
         start_str = self._format_mssql_dt(window_start)
         end_str = self._format_mssql_dt(window_end)
         query = (
             f"SELECT * FROM {fq_table} WITH (NOLOCK) "
-            f"WHERE [{safe_col}] >= '{start_str}' AND [{safe_col}] < '{end_str}'"
+            f"WHERE {expr} >= '{start_str}' AND {expr} < '{end_str}'"
         )
         yield from self._stream_arrow(query, batch_size=batch_size, context=f"{table} [{start_str}, {end_str})")
 
@@ -80,6 +89,41 @@ class MssqlReader:
         query = f"SELECT * FROM {fq_table} WITH (NOLOCK) WHERE {clause}"
         yield from self._stream_arrow(query, batch_size=batch_size, context=f"master:{table}")
 
+    def count_date_window(
+        self,
+        table: str,
+        date_column: str,
+        window_start: datetime,
+        window_end: datetime,
+        fallback_date_column: str | None = None,
+    ) -> int:
+        """Return exact row count in MSSQL for [window_start, window_end)."""
+        expr = self._date_expr(date_column, fallback_date_column)
+        fq_table = self._qualified_table(table)
+        start_str = self._format_mssql_dt(window_start)
+        end_str = self._format_mssql_dt(window_end)
+        query = (
+            f"SELECT COUNT_BIG(1) FROM {fq_table} WITH (NOLOCK) "
+            f"WHERE {expr} >= '{start_str}' AND {expr} < '{end_str}'"
+        )
+        return self._scalar_int(query)
+
+    def count_master(self, table: str, where_clause: str = "1=1") -> int:
+        """Return exact row count in MSSQL for a master table."""
+        fq_table = self._qualified_table(table)
+        clause = where_clause.strip() or "1=1"
+        query = f"SELECT COUNT_BIG(1) FROM {fq_table} WITH (NOLOCK) WHERE {clause}"
+        return self._scalar_int(query)
+
+    def _scalar_int(self, query: str) -> int:
+        with self._connect() as conn:
+            if self.settings.query_timeout > 0:
+                conn.timeout = self.settings.query_timeout
+            with conn.cursor() as cur:
+                cur.execute(query)
+                row = cur.fetchone()
+                return int(row[0]) if row else 0
+
     def read_date_window(
         self,
         table: str,
@@ -87,6 +131,7 @@ class MssqlReader:
         window_start: datetime,
         window_end: datetime,
         batch_size: int = 250_000,
+        fallback_date_column: str | None = None,
     ) -> pa.Table:
         """Read all rows in [window_start, window_end) into a single Arrow table."""
         batches = list(
@@ -96,6 +141,7 @@ class MssqlReader:
                 window_start=window_start,
                 window_end=window_end,
                 batch_size=batch_size,
+                fallback_date_column=fallback_date_column,
             )
         )
         return pa.concat_tables(batches) if len(batches) > 1 else batches[0]

@@ -29,6 +29,7 @@ send_receive_timeout = 600
 [pipeline]
 tables_config_path = "config/tables.yml"
 checkpoint_path = "state/checkpoints.json"
+lock_path = "state/el_clickhouse.lock"
 parquet_dir = "backups/parquet"
 parquet_compression = "zstd"
 log_dir = "logs"
@@ -37,6 +38,12 @@ log_level = "INFO"
 window_days = 1
 # Slice Arrow tables into N-row batches for ClickHouse insert_arrow
 batch_rows = 250000
+# Rewind saved incremental checkpoint by N minutes to catch in-flight transactions
+incremental_overlap_minutes = 10
+# Verify MSSQL vs Parquet vs ClickHouse row counts after each table load
+validate_counts = true
+# Optional webhook URL (Slack/Teams/generic JSON POST {"text": "..."}) for failure alerts
+# alert_webhook_url = "https://hooks.slack.com/services/..."
 # Atomic swap ("exchange_tables") or direct truncate ("truncate") for master tables
 master_replace_strategy = "exchange_tables"
 # Retry attempts for transient MSSQL / ClickHouse failures
